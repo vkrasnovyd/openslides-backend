@@ -204,7 +204,7 @@ class TestMigration104(BaseMigrationTestCase):
         group_ids: list[int],
         extra_data: dict[FullQualifiedId, PartialModel] = {},
         meeting_id: int = 1,
-    ):
+    ) -> None:
         mu_data, mu_intermediate_table_data = get_users_data_for_meeting(
             [1, 2, 3, 4], [1]
         )
