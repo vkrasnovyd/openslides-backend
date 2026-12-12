@@ -1,6 +1,6 @@
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Literal, NewType, Union
+from typing import TYPE_CHECKING, Any, Literal, NewType, Union
 
 from psycopg import sql
 
@@ -124,19 +124,55 @@ class JoinOn:
     left_column: Column
 
 
+class SourceTable:
+    """
+    Base dataclass listing the methods for interacting with the source table.
+    """
+
+    filter_source_table: Filter | None = None
+
+    @property
+    def table_ref(self) -> TableRef:
+        """
+        Re-define in the child dataclass to define the table that should
+        serve as the data source.
+        """
+        raise NotImplementedError()
+
+
 @dataclass(frozen=True)
-class Join:
+class JoinedTable(SourceTable):
     """
     Describes how a table should be joined to other tables:
-        right_table - definition of a joined table
+        right_table - definition of a joined source table
         join_on - columns mappings between the joined table and related left table(s)
-        filter_right_table - optional filter applied to the joined table
+        filter_source_table - optional filter applied to the joined table
     """
 
     right_table: TableRef
     join_on: list[JoinOn]
-    filter_right_table: Filter | None = None
+    filter_source_table: Filter | None = None
     join_type: JoinType = "inner"
+
+    @property
+    def table_ref(self) -> TableRef:
+        return self.right_table
+
+
+@dataclass(frozen=True)
+class FromTable(SourceTable):
+    """
+    Describes the main source table for data copying:
+        table - definition of a source table
+        filter - optional filter applied to the table
+    """
+
+    source_table: TableRef
+    filter_source_table: Filter | None = None
+
+    @property
+    def table_ref(self) -> TableRef:
+        return self.source_table
 
 
 @dataclass(frozen=True)
@@ -175,14 +211,17 @@ class ColumnDataSource:
 @dataclass(frozen=True)
 class TableDataSource:
     """
-    Describes how data from a joined table is mapped to target columns:
-        * source_table - defines the source and how it is joined
-        * value_definition - maps the target columns to their corresponding source values.
-          If skipped, joined table will be used as intermediate join or filter
-          instead of data source.
+    Describes how data from a source table is mapped to target columns.
+
+    Attributes:
+        source_table: Defines the source table and, for joined tables,
+            how it is joined to the existing join tree.
+        value_definition: Maps target columns to their corresponding source values.
+            If empty, the table is used only as an intermediate join
+            or filter and does not provide target values.
     """
 
-    source_table: Join
+    source_table: SourceTable
     value_definition: list[ColumnDataSource] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -197,184 +236,150 @@ class TableDataSource:
     @property
     def values_map(self) -> dict[Column, ColumnRef | sql.Composable]:
         return {
-            data.target_column: data.value(self.source_table.right_table)
+            data.target_column: data.value(self.source_table.table_ref)
             for data in self.value_definition
         }
 
 
-@dataclass(frozen=True)
 class _CopyFromTables:
     """
-    Base dataclass describing how target values should be built
-    from the data from other tables and views.
+    Base dataclass describing how target values are built from data
+    retrieved from a root source table and its joined tables.
+
+    Attributes:
+        joined_sources: Tables joined to the root source table or to
+            previously joined tables.
     """
 
-    copy_data: list[TableDataSource]
-
-    def _extra_checks(self) -> list[str]:
-        """
-        Re-define in the child class to add checks specific for the dataclass.
-        """
-        return []
+    if TYPE_CHECKING:
+        joined_sources: list[TableDataSource]
 
     @property
     def root_source_table(self) -> TableRef:
-        """
-        Re-define in the child dataclass to define the table that should
-        serve as the root of the JOIN-statements.
-        """
-        raise NotImplementedError()
+        """Return the root table of the JOIN statements."""
+        raise NotImplementedError
 
     @property
-    def joined_sources(self) -> list[TableDataSource]:
-        """
-        Re-define in the child dataclass to define the tables that should
-        be joined to the root_source_table.
-        """
-        raise NotImplementedError()
+    def all_sources(self) -> list[TableDataSource]:
+        """Return all data sources in query-processing order."""
+        raise NotImplementedError
 
     @property
     def target_columns(self) -> list[Column]:
         return [
             target_data.target_column
-            for data_source in self.copy_data
+            for data_source in self.all_sources
             for target_data in data_source.value_definition
         ]
 
     @property
     def select_columns(self) -> list[ColumnRef | sql.Composable]:
         return [
-            target_data.value(data_source.source_table.right_table)
-            for data_source in self.copy_data
+            target_data.value(data_source.source_table.table_ref)
+            for data_source in self.all_sources
             for target_data in data_source.value_definition
         ]
 
     def __post_init__(self) -> None:
-        errors = []
-        if not self.copy_data:
-            errors.append("'copy_data' can not be empty.")
-        errors.extend(self._extra_checks())
-        if errors:
-            raise BadCodingException("\n".join(errors))
-
         # Check one source per target column
         if duplicates := [
             column
             for column, count in Counter(self.target_columns).items()
             if count > 1
         ]:
-            errors.append(
-                f"'copy_data' defines multiple sources for column(s): {duplicates}."
+            raise BadCodingException(
+                f"Multiple sources defined for target column(s): {duplicates}."
             )
 
-        # Check join tree
-        root_table = next(iter(self.copy_data)).source_table
-        if [
-            left_table
-            for join_on_data in root_table.join_on
-            if (left_table := join_on_data.left_table) != self.root_source_table
-        ]:
-            if hasattr(self, "target_table"):
-                errors.append(
-                    "Root table from copy_data must join to the target_table."
-                )
-            else:
-                errors.append(
-                    "Root table from copy_data must join to the first source table."
-                )
-        else:
-            seen_sources = {root_table.right_table}
-            for source_table in self.copy_data[1:]:
-                right_table = source_table.source_table.right_table
-                for join_on_data in source_table.source_table.join_on:
-                    if right_table == (left_table := join_on_data.left_table):
-                        errors.append(
-                            f"Can not join {right_table.table_name} to itself."
-                        )
-                    elif left_table not in seen_sources:
-                        errors.append(
-                            f"Can not join {right_table.table_name} to {left_table.table_name} "
-                            f"because {left_table.table_name} has to be joined first."
-                        )
-                seen_sources.add(right_table)
+        # Check joined sources
+        seen_sources = {self.root_source_table}
+        for source in self.joined_sources:
+            source_table = source.source_table
+            if not isinstance(source_table, JoinedTable):
+                raise BadCodingException("All 'joined_sources' must use 'JoinedTable'.")
+            if not source_table.join_on:
+                raise BadCodingException("All joined sources must define 'join_on'.")
 
-        if errors:
-            raise BadCodingException("\n".join(errors))
+            right_table = source_table.table_ref
+            for join_on_data in source_table.join_on:
+                if right_table == (left_table := join_on_data.left_table):
+                    raise BadCodingException(
+                        f"Can not join {right_table.table_name} to itself."
+                    )
+                if left_table not in seen_sources:
+                    raise BadCodingException(
+                        f"Can not join {right_table.table_name} to {left_table.table_name} "
+                        f"because {left_table.table_name} has to be joined first."
+                    )
+            seen_sources.add(right_table)
 
 
 @dataclass(frozen=True)
 class UpdateFromTables(_CopyFromTables):
     """
-    Describes one or more joined tables as data sources for UPDATE operations.
+    Describes how target values are built from tables joined to the
+    target table in an UPDATE operation.
 
-    'copy_data' must not be empty.
-    Each target column in 'copy_data' must have a single source.
-    Source tables must form a valid join tree rooted at 'target_table'.
+    Attributes:
+        target_table: The table being updated and serving as the root
+            of the JOIN statements.
+        joined_sources: One or more joined tables providing source values
+            or serving as intermediate joins or filters.
+
+    All joined sources must use JoinedTable and define at least one join condition.
+    Each target column must have exactly one source.
+    Joined tables must form a valid join tree rooted at 'target_table'.
     """
 
     target_table: TableRef
+    joined_sources: list[TableDataSource]
 
-    def _extra_checks(self) -> list[str]:
-        if empty_join_on := [
-            i
-            for i in range(len(self.copy_data))
-            if not self.copy_data[i].source_table.join_on
-        ]:
-            return [
-                f"Item(s) {empty_join_on} of 'copy_data' contain 'source_table's with empty 'join_on'."
-            ]
-        return []
+    def __post_init__(self) -> None:
+        if not self.joined_sources:
+            raise BadCodingException("'joined_sources' can not be empty.")
+        super().__post_init__()
 
     @property
     def root_source_table(self) -> TableRef:
         return self.target_table
 
     @property
-    def joined_sources(self) -> list[TableDataSource]:
-        return self.copy_data
+    def all_sources(self) -> list[TableDataSource]:
+        return self.joined_sources
 
 
 @dataclass(frozen=True)
 class InsertFromTables(_CopyFromTables):
     """
-    Describes one or more joined tables as data sources for INSERT operations.
+    Describes how target values are built from a root source table and
+    optionally joined tables in an INSERT operation.
 
-    'copy_data' must not be empty.
-    Each target column in 'copy_data' must have a single source.
-    Source tables must form a valid join tree rooted at the first source table.
-    If copy_data[0].source_table.join_on will be ignored and should be defined
-    as an empty list.
+    Attributes:
+        from_source: The root source table providing data for the INSERT.
+            Must use FromTable.
+        joined_sources: Optional joined tables providing additional source
+            values or serving as intermediate joins or filters.
+
+    All joined sources must use JoinedTable and define at least one join condition.
+    Each target column must have exactly one source.
+    Joined tables must form a valid join tree rooted at from_source.
     """
 
-    def _extra_checks(self) -> list[str]:
-        errors = []
-        if len(self.copy_data) > 1:
-            if empty_join_on := [
-                i + 1
-                for i, data in enumerate(self.joined_sources)
-                if not data.source_table.join_on
-            ]:
-                return [
-                    f"Item(s) {empty_join_on} of 'copy_data' contain 'source_table's with empty 'join_on'."
-                ]
-        elif join_on := self.copy_data[0].source_table.join_on:
-            errors.append(
-                f"'join_on = {join_on}' is redundant in the 'Join' object of the first "
-                "'copy_data' element. Skip this value by setting 'join_on = []'."
-            )
-        return errors
+    from_source: TableDataSource
+    joined_sources: list[TableDataSource] = field(default_factory=list)
 
-    @property
-    def root_source(self) -> Join:
-        return self.copy_data[0].source_table
+    def __post_init__(self) -> None:
+        if not isinstance(self.from_source.source_table, FromTable):
+            raise BadCodingException("'from_source' must use 'FromTable'.")
+        super().__post_init__()
 
     @property
     def root_source_table(self) -> TableRef:
-        return self.root_source.right_table
+        return self.from_source.source_table.table_ref
 
     @property
-    def joined_sources(self) -> list[TableDataSource]:
-        return self.copy_data[1:]
+    def all_sources(self) -> list[TableDataSource]:
+        return [self.from_source, *self.joined_sources]
 
 
 @dataclass(frozen=True)

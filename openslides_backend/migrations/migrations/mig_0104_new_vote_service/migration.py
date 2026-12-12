@@ -7,8 +7,9 @@ from openslides_backend.migrations.migration_helper import MigrationHelper
 from openslides_backend.migrations.patterns import (
     ColumnDataSource,
     ColumnRef,
+    FromTable,
     InsertFromTables,
-    Join,
+    JoinedTable,
     JoinOn,
     TableDataSource,
     TableRef,
@@ -457,21 +458,18 @@ class Migration(DiffMixin, BaseMigration):
         self.insert_from_other_table(
             "nm_meeting_user_vote_delegated_to_ids_meeting_user_t",
             InsertFromTables(
-                copy_data=[
-                    TableDataSource(
-                        Join(
-                            TableRef("meeting_user", True),
-                            [],
-                            FilterOperator("vote_delegated_to_id", "!=", None),
+                from_source=TableDataSource(
+                    FromTable(
+                        TableRef("meeting_user", True),
+                        FilterOperator("vote_delegated_to_id", "!=", None),
+                    ),
+                    [
+                        ColumnDataSource(
+                            "vote_delegated_to_id", "vote_delegated_to_id"
                         ),
-                        [
-                            ColumnDataSource(
-                                "vote_delegated_to_id", "vote_delegated_to_id"
-                            ),
-                            ColumnDataSource("vote_delegations_from_id", "id"),
-                        ],
-                    )
-                ],
+                        ColumnDataSource("vote_delegations_from_id", "id"),
+                    ],
+                )
             ),
             return_fields=["vote_delegations_from_id", "vote_delegations_from_id"],
         )
@@ -595,38 +593,36 @@ class Migration(DiffMixin, BaseMigration):
                 for entry in self.insert_from_other_table(
                     "meeting_poll_setting",
                     copy_from_source_tables=InsertFromTables(
-                        copy_data=[
-                            TableDataSource(
-                                Join(TableRef("meeting", True), []),
-                                [
-                                    ColumnDataSource("meeting_id", "id"),
+                        from_source=TableDataSource(
+                            FromTable(TableRef("meeting", True)),
+                            [
+                                ColumnDataSource("meeting_id", "id"),
+                                ColumnDataSource(
+                                    "allow_live_voting",
+                                    value_sql=sql.Literal(True),
+                                ),
+                                ColumnDataSource("method", value_sql=method_sql),
+                                ColumnDataSource(
+                                    "onehundred_percent_base",
+                                    fields_map["onehundred_percent_base"],
+                                ),
+                                ColumnDataSource(
+                                    "enable_live_voting",
+                                    "poll_default_live_voting_enabled",
+                                ),
+                                *[
                                     ColumnDataSource(
-                                        "allow_live_voting",
-                                        value_sql=sql.Literal(True),
-                                    ),
-                                    ColumnDataSource("method", value_sql=method_sql),
-                                    ColumnDataSource(
-                                        "onehundred_percent_base",
-                                        fields_map["onehundred_percent_base"],
-                                    ),
-                                    ColumnDataSource(
-                                        "enable_live_voting",
-                                        "poll_default_live_voting_enabled",
-                                    ),
-                                    *[
-                                        ColumnDataSource(
-                                            target_field_name,
-                                            fields_map[target_field_name],
-                                        )
-                                        for target_field_name in [
-                                            "sort_result_by_votes",
-                                            "enable_cumulative_voting",
-                                        ]
-                                        if target_field_name in fields_map
-                                    ],
+                                        target_field_name,
+                                        fields_map[target_field_name],
+                                    )
+                                    for target_field_name in [
+                                        "sort_result_by_votes",
+                                        "enable_cumulative_voting",
+                                    ]
+                                    if target_field_name in fields_map
                                 ],
-                            )
-                        ]
+                            ],
+                        )
                     ),
                     values_source=ValuesSource(
                         rows=[
@@ -651,9 +647,9 @@ class Migration(DiffMixin, BaseMigration):
             self.update_from_other_table(
                 UpdateFromTables(
                     target_table=TableRef("meeting", False),
-                    copy_data=[
+                    joined_sources=[
                         TableDataSource(
-                            Join(
+                            JoinedTable(
                                 TableRef("meeting_poll_setting", False),
                                 [
                                     JoinOn(
@@ -674,17 +670,16 @@ class Migration(DiffMixin, BaseMigration):
             self.insert_from_other_table(
                 "nm_group_uimpsi_meeting_poll_setting_t",
                 InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            Join(
-                                meeting_poll_setting_t,
-                                [],
-                                filter_new_meeting_poll_settings,
-                            ),
-                            [ColumnDataSource("meeting_poll_setting_id", "id")],
+                    from_source=TableDataSource(
+                        FromTable(
+                            meeting_poll_setting_t,
+                            filter_new_meeting_poll_settings,
                         ),
+                        [ColumnDataSource("meeting_poll_setting_id", "id")],
+                    ),
+                    joined_sources=[
                         TableDataSource(
-                            Join(
+                            JoinedTable(
                                 TableRef("meeting", True),
                                 [JoinOn("id", meeting_poll_setting_t, "meeting_id")],
                                 FilterOperator(group_ids_field, "!=", None),
@@ -821,13 +816,13 @@ class Migration(DiffMixin, BaseMigration):
         self.update_from_other_table(
             UpdateFromTables(
                 target_table=vote_m,
-                copy_data=[
+                joined_sources=[
                     TableDataSource(
-                        Join(option_m, [JoinOn("id", vote_m, "option_id")]),
+                        JoinedTable(option_m, [JoinOn("id", vote_m, "option_id")]),
                         [ColumnDataSource("poll_id", "poll_id")],
                     ),
                     TableDataSource(
-                        Join(poll_m, [JoinOn("id", option_m, "poll_id")]),
+                        JoinedTable(poll_m, [JoinOn("id", option_m, "poll_id")]),
                         [
                             ColumnDataSource(
                                 "link_user_to_ballot",
@@ -873,31 +868,26 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_config_approval",
                 copy_from_source_tables=InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                poll_m,
-                                [],
-                                FilterOperator("config_type", "=", "approval"),
+                    from_source=TableDataSource(
+                        FromTable(
+                            poll_m,
+                            FilterOperator("config_type", "=", "approval"),
+                        ),
+                        [
+                            ColumnDataSource("id", "id"),
+                            ColumnDataSource(
+                                "onehundred_percent_base", "onehundred_percent_base"
                             ),
-                            value_definition=[
-                                ColumnDataSource("id", "id"),
-                                ColumnDataSource(
-                                    "onehundred_percent_base", "onehundred_percent_base"
-                                ),
-                                ColumnDataSource(
-                                    "allow_abstain",
-                                    value_sql=sql.SQL(
-                                        "({source_column} = 'YNA')"
-                                    ).format(
-                                        source_column=sql.Identifier(
-                                            poll_m.table_name, "pollmethod"
-                                        ),
+                            ColumnDataSource(
+                                "allow_abstain",
+                                value_sql=sql.SQL("({source_column} = 'YNA')").format(
+                                    source_column=sql.Identifier(
+                                        poll_m.table_name, "pollmethod"
                                     ),
                                 ),
-                            ],
-                        ),
-                    ]
+                            ),
+                        ],
+                    ),
                 ),
             )
         ]
@@ -915,30 +905,29 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_ballot_user",
                 InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            Join(
-                                poll_m,
-                                [],
-                                And(
-                                    FilterOperator("id", "in", migrated_polls),
-                                    FilterOperator("type", "!=", "analog"),
-                                ),
+                    from_source=TableDataSource(
+                        FromTable(
+                            poll_m,
+                            And(
+                                FilterOperator("id", "in", migrated_polls),
+                                FilterOperator("type", "!=", "analog"),
                             ),
-                            [],
                         ),
+                        [],
+                    ),
+                    joined_sources=[
                         TableDataSource(
-                            source_table=Join(
+                            JoinedTable(
                                 vote_m,
                                 [JoinOn("poll_id", poll_m, "id")],
                             ),
-                            value_definition=[
+                            [
                                 ColumnDataSource("id", "id"),
                                 ColumnDataSource("poll_id", "poll_id"),
                             ],
                         ),
                         TableDataSource(
-                            Join(
+                            JoinedTable(
                                 TableRef("meeting_user", False),
                                 [
                                     JoinOn("user_id", vote_m, "user_id"),
@@ -949,7 +938,7 @@ class Migration(DiffMixin, BaseMigration):
                             [ColumnDataSource("represented_meeting_user_id", "id")],
                         ),
                         TableDataSource(
-                            Join(
+                            JoinedTable(
                                 TableRef("meeting_user", True),
                                 [
                                     JoinOn("user_id", vote_m, "delegated_user_id"),
@@ -959,7 +948,7 @@ class Migration(DiffMixin, BaseMigration):
                             ),
                             [ColumnDataSource("acting_meeting_user_id", "id")],
                         ),
-                    ]
+                    ],
                 ),
             )
         ]
@@ -981,34 +970,31 @@ class Migration(DiffMixin, BaseMigration):
         self.insert_from_other_table(
             "poll_option",
             InsertFromTables(
-                copy_data=[
-                    TableDataSource(
-                        source_table=Join(
-                            poll_m,
-                            [],
-                            And(
-                                FilterOperator("config_type", "=", "approval"),
-                                self._get_filter_by_content_object_collection(
-                                    "assignment"
-                                ),
-                            ),
+                from_source=TableDataSource(
+                    source_table=FromTable(
+                        poll_m,
+                        And(
+                            FilterOperator("config_type", "=", "approval"),
+                            self._get_filter_by_content_object_collection("assignment"),
                         ),
                     ),
+                ),
+                joined_sources=[
                     TableDataSource(
-                        source_table=Join(
+                        source_table=JoinedTable(
                             option_m,
                             [JoinOn("poll_id", poll_m, "id")],
                         ),
                         value_definition=[ColumnDataSource("poll_id", "poll_id")],
                     ),
                     TableDataSource(
-                        source_table=Join(
+                        source_table=JoinedTable(
                             poll_candidate_list_m,
                             [JoinOn("option_id", option_m, "id")],
                         ),
                     ),
                     TableDataSource(
-                        source_table=Join(
+                        source_table=JoinedTable(
                             poll_candidate_m,
                             [
                                 JoinOn(
@@ -1030,7 +1016,7 @@ class Migration(DiffMixin, BaseMigration):
                             ),
                         ],
                     ),
-                ]
+                ],
             ),
         )
 
@@ -1074,31 +1060,28 @@ class Migration(DiffMixin, BaseMigration):
             self.insert_from_other_table(
                 "poll_option",
                 InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                option_m,
-                                [],
-                                And(
-                                    FilterOperator("poll_id", "in", poll_ids),
-                                    FilterOperator(
-                                        "used_as_global_option_in_poll_id",
-                                        "=",
-                                        None,
-                                    ),
+                    from_source=TableDataSource(
+                        FromTable(
+                            option_m,
+                            And(
+                                FilterOperator("poll_id", "in", poll_ids),
+                                FilterOperator(
+                                    "used_as_global_option_in_poll_id",
+                                    "=",
+                                    None,
                                 ),
                             ),
-                            value_definition=[
-                                ColumnDataSource(field, field)
-                                for field in [
-                                    "id",
-                                    "poll_id",
-                                    "weight",
-                                    option_content_field,
-                                ]
-                            ],
                         ),
-                    ]
+                        [
+                            ColumnDataSource(field, field)
+                            for field in [
+                                "id",
+                                "poll_id",
+                                "weight",
+                                option_content_field,
+                            ]
+                        ],
+                    ),
                 ),
             )
         self.execute_query(
@@ -1220,20 +1203,19 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_ballot_user",
                 InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            Join(
-                                poll_m,
-                                [],
-                                And(
-                                    FilterOperator("id", "in", all_polls),
-                                    FilterOperator("type", "!=", "analog"),
-                                ),
+                    from_source=TableDataSource(
+                        FromTable(
+                            poll_m,
+                            And(
+                                FilterOperator("id", "in", all_polls),
+                                FilterOperator("type", "!=", "analog"),
                             ),
-                            [],
                         ),
+                        [],
+                    ),
+                    joined_sources=[
                         TableDataSource(
-                            source_table=Join(
+                            source_table=JoinedTable(
                                 TableRef("aggregated_votes", True),
                                 [JoinOn("poll_id", poll_m, "id")],
                             ),
@@ -1247,7 +1229,7 @@ class Migration(DiffMixin, BaseMigration):
                                 ]
                             ],
                         ),
-                    ]
+                    ],
                 ),
             )
         ]
@@ -1262,42 +1244,35 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_config_selection",
                 copy_from_source_tables=InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                TableRef("poll", True),
-                                [],
-                                self._get_filter_by_content_object_collection("topic"),
-                            ),
-                            value_definition=[
-                                ColumnDataSource("id", "id"),
-                                ColumnDataSource(
-                                    "min_options_amount", "min_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "max_options_amount", "max_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "strike_out",
-                                    value_sql=sql.SQL("(poll_m.pollmethod = 'N')"),
-                                ),
-                                ColumnDataSource(
-                                    "allow_nota",
-                                    value_sql=sql.SQL(
-                                        "(poll_m.global_option_id IS NOT NULL AND (poll_m.global_yes = TRUE OR poll_m.global_no = TRUE))"
-                                    ),
-                                ),
-                                ColumnDataSource(
-                                    "onehundred_percent_base",
-                                    value_sql=sql.Literal("no_general"),
-                                ),
-                                ColumnDataSource(
-                                    "display_chart",
-                                    value_sql=sql.Literal("pie"),
-                                ),
-                            ],
+                    from_source=TableDataSource(
+                        FromTable(
+                            TableRef("poll", True),
+                            self._get_filter_by_content_object_collection("topic"),
                         ),
-                    ]
+                        [
+                            ColumnDataSource("id", "id"),
+                            ColumnDataSource("min_options_amount", "min_votes_amount"),
+                            ColumnDataSource("max_options_amount", "max_votes_amount"),
+                            ColumnDataSource(
+                                "strike_out",
+                                value_sql=sql.SQL("(poll_m.pollmethod = 'N')"),
+                            ),
+                            ColumnDataSource(
+                                "allow_nota",
+                                value_sql=sql.SQL(
+                                    "(poll_m.global_option_id IS NOT NULL AND (poll_m.global_yes = TRUE OR poll_m.global_no = TRUE))"
+                                ),
+                            ),
+                            ColumnDataSource(
+                                "onehundred_percent_base",
+                                value_sql=sql.Literal("no_general"),
+                            ),
+                            ColumnDataSource(
+                                "display_chart",
+                                value_sql=sql.Literal("pie"),
+                            ),
+                        ],
+                    ),
                 ),
             )
         ]
@@ -1308,26 +1283,23 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_config_rating_score",
                 copy_from_source_tables=InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                TableRef("poll", True),
-                                [],
-                                FilterOperator("config_type", "=", "rating_score"),
-                            ),
-                            value_definition=[
-                                ColumnDataSource("id", "id"),
-                                ColumnDataSource(
-                                    "onehundred_percent_base", "onehundred_percent_base"
-                                ),
-                                ColumnDataSource(
-                                    "max_votes_per_option", "max_votes_per_option"
-                                ),
-                                ColumnDataSource("max_vote_sum", "min_votes_amount"),
-                                ColumnDataSource("min_vote_sum", "max_votes_amount"),
-                            ],
+                    from_source=TableDataSource(
+                        FromTable(
+                            TableRef("poll", True),
+                            FilterOperator("config_type", "=", "rating_score"),
                         ),
-                    ]
+                        [
+                            ColumnDataSource("id", "id"),
+                            ColumnDataSource(
+                                "onehundred_percent_base", "onehundred_percent_base"
+                            ),
+                            ColumnDataSource(
+                                "max_votes_per_option", "max_votes_per_option"
+                            ),
+                            ColumnDataSource("max_vote_sum", "min_votes_amount"),
+                            ColumnDataSource("min_vote_sum", "max_votes_amount"),
+                        ],
+                    ),
                 ),
             )
         ]
@@ -1338,42 +1310,35 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_config_selection",
                 copy_from_source_tables=InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                TableRef("poll", True),
-                                [],
-                                And(
-                                    self._get_filter_by_content_object_collection(
-                                        "assignment"
-                                    ),
-                                    FilterOperator("config_type", "=", "selection"),
+                    from_source=TableDataSource(
+                        source_table=FromTable(
+                            TableRef("poll", True),
+                            And(
+                                self._get_filter_by_content_object_collection(
+                                    "assignment"
+                                ),
+                                FilterOperator("config_type", "=", "selection"),
+                            ),
+                        ),
+                        value_definition=[
+                            ColumnDataSource("id", "id"),
+                            ColumnDataSource("min_options_amount", "min_votes_amount"),
+                            ColumnDataSource("max_options_amount", "max_votes_amount"),
+                            ColumnDataSource(
+                                "strike_out",
+                                value_sql=sql.SQL("(poll_m.pollmethod = 'N')"),
+                            ),
+                            ColumnDataSource(
+                                "onehundred_percent_base", "onehundred_percent_base"
+                            ),
+                            ColumnDataSource(
+                                "allow_nota",
+                                value_sql=sql.SQL(
+                                    "(poll_m.global_option_id IS NOT NULL AND (poll_m.global_yes = TRUE OR poll_m.global_no = TRUE))"
                                 ),
                             ),
-                            value_definition=[
-                                ColumnDataSource("id", "id"),
-                                ColumnDataSource(
-                                    "min_options_amount", "min_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "max_options_amount", "max_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "strike_out",
-                                    value_sql=sql.SQL("(poll_m.pollmethod = 'N')"),
-                                ),
-                                ColumnDataSource(
-                                    "onehundred_percent_base", "onehundred_percent_base"
-                                ),
-                                ColumnDataSource(
-                                    "allow_nota",
-                                    value_sql=sql.SQL(
-                                        "(poll_m.global_option_id IS NOT NULL AND (poll_m.global_yes = TRUE OR poll_m.global_no = TRUE))"
-                                    ),
-                                ),
-                            ],
-                        ),
-                    ]
+                        ],
+                    ),
                 ),
             )
         ]
@@ -1384,31 +1349,24 @@ class Migration(DiffMixin, BaseMigration):
             for entry in self.insert_from_other_table(
                 "poll_config_rating_approval",
                 copy_from_source_tables=InsertFromTables(
-                    copy_data=[
-                        TableDataSource(
-                            source_table=Join(
-                                TableRef("poll", True),
-                                [],
-                                FilterOperator("config_type", "=", "rating_approval"),
-                            ),
-                            value_definition=[
-                                ColumnDataSource("id", "id"),
-                                ColumnDataSource(
-                                    "onehundred_percent_base", "onehundred_percent_base"
-                                ),
-                                ColumnDataSource(
-                                    "min_options_amount", "min_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "max_options_amount", "max_votes_amount"
-                                ),
-                                ColumnDataSource(
-                                    "allow_abstain",
-                                    value_sql=sql.SQL("(poll_m.pollmethod = 'YNA')"),
-                                ),
-                            ],
+                    from_source=TableDataSource(
+                        source_table=FromTable(
+                            TableRef("poll", True),
+                            FilterOperator("config_type", "=", "rating_approval"),
                         ),
-                    ]
+                        value_definition=[
+                            ColumnDataSource("id", "id"),
+                            ColumnDataSource(
+                                "onehundred_percent_base", "onehundred_percent_base"
+                            ),
+                            ColumnDataSource("min_options_amount", "min_votes_amount"),
+                            ColumnDataSource("max_options_amount", "max_votes_amount"),
+                            ColumnDataSource(
+                                "allow_abstain",
+                                value_sql=sql.SQL("(poll_m.pollmethod = 'YNA')"),
+                            ),
+                        ],
+                    ),
                 ),
             )
         ]
@@ -1522,16 +1480,16 @@ class Migration(DiffMixin, BaseMigration):
         self.update_from_other_table(
             copy_from_source_tables=UpdateFromTables(
                 target_table=poll_t,
-                copy_data=[
-                    TableDataSource(Join(poll_m, [JoinOn("id", poll_t, "id")])),
+                joined_sources=[
+                    TableDataSource(JoinedTable(poll_m, [JoinOn("id", poll_t, "id")])),
                     TableDataSource(
-                        Join(
+                        JoinedTable(
                             TableRef("cte_entitled_users", is_view=True),
                             [JoinOn("poll_id", poll_m, "id")],
                         )
                     ),
                     TableDataSource(
-                        Join(
+                        JoinedTable(
                             source_table,
                             [JoinOn("poll_id", poll_m, "id")],
                         ),
@@ -1569,26 +1527,21 @@ class Migration(DiffMixin, BaseMigration):
                 for ballot in self.insert_from_other_table(
                     "poll_ballot",
                     InsertFromTables(
-                        copy_data=[
-                            TableDataSource(
-                                source_table=Join(
-                                    source_table,
-                                    [],
-                                    And(
-                                        FilterOperator("id", "in", ballot_user_ids),
-                                        FilterOperator(
-                                            "link_user_to_ballot", "=", True
-                                        ),
-                                    ),
+                        from_source=TableDataSource(
+                            source_table=FromTable(
+                                source_table,
+                                And(
+                                    FilterOperator("id", "in", ballot_user_ids),
+                                    FilterOperator("link_user_to_ballot", "=", True),
                                 ),
-                                value_definition=[
-                                    ColumnDataSource("weight", "weight"),
-                                    ColumnDataSource("poll_id", "poll_id"),
-                                    ColumnDataSource("value", "value"),
-                                    ColumnDataSource("poll_ballot_user_id", "id"),
-                                ],
                             ),
-                        ]
+                            value_definition=[
+                                ColumnDataSource("weight", "weight"),
+                                ColumnDataSource("poll_id", "poll_id"),
+                                ColumnDataSource("value", "value"),
+                                ColumnDataSource("poll_ballot_user_id", "id"),
+                            ],
+                        ),
                     ),
                     return_fields=["poll_ballot_user_id"],
                 )
@@ -1601,20 +1554,17 @@ class Migration(DiffMixin, BaseMigration):
         self.insert_from_other_table(
             "poll_ballot",
             InsertFromTables(
-                copy_data=[
-                    TableDataSource(
-                        source_table=Join(
-                            source_table,
-                            [],
-                            anonymized_ballots_filter,
-                        ),
-                        value_definition=[
-                            ColumnDataSource("weight", "weight"),
-                            ColumnDataSource("poll_id", "poll_id"),
-                            ColumnDataSource("value", "value"),
-                        ],
+                from_source=TableDataSource(
+                    source_table=FromTable(
+                        source_table,
+                        anonymized_ballots_filter,
                     ),
-                ]
+                    value_definition=[
+                        ColumnDataSource("weight", "weight"),
+                        ColumnDataSource("poll_id", "poll_id"),
+                        ColumnDataSource("value", "value"),
+                    ],
+                ),
             ),
         )
 

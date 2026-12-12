@@ -7,7 +7,7 @@ from meta.dev.src.helper_get_names import HelperGetNames
 from openslides_backend.migrations.patterns import (
     Column,
     ColumnRef,
-    Join,
+    JoinedTable,
     JoinedTableParts,
     JoinOn,
     Table,
@@ -278,7 +278,7 @@ class MigrationSqlHelper(BaseSqlQueryHelper):
     # -- Methods for building WHERE part --
     @staticmethod
     def get_lookup_part_from_other_table(
-        curs: Cursor[DictRow], join: Join, filter_string: sql.Composable
+        curs: Cursor[DictRow], join: JoinedTable, filter_string: sql.Composable
     ) -> sql.Composed:
         return sql.SQL("EXISTS (SELECT 1 FROM {joined_table} WHERE {where})").format(
             joined_table=sql.Identifier(join.right_table.table_name),

@@ -11,7 +11,7 @@ from openslides_backend.migrations.patterns import (
     ColumnDataSource,
     ColumnRef,
     InsertFromTables,
-    Join,
+    JoinedTable,
     JoinedTableParts,
     JoinOn,
     Renames,
@@ -146,7 +146,7 @@ class BaseMigration:
         new_values: dict[Column, sql.Composable | Any],
         filter_target_table: Filter | None = None,
         filter_migration_table: Filter | None = None,
-        joined_tables: list[Join] | None = None,
+        joined_tables: list[JoinedTable] | None = None,
     ) -> None:
         arguments: SqlArguments = []
         conditions = []
@@ -166,7 +166,7 @@ class BaseMigration:
                 self.build_filter_query(
                     filter_condition=filter_migration_table,
                     arguments=arguments,
-                    filter_other_table=Join(
+                    filter_other_table=JoinedTable(
                         right_table=TableRef(target_table.collection, True),
                         join_on=[
                             JoinOn(
@@ -180,10 +180,10 @@ class BaseMigration:
             )
         if joined_tables:
             for join in joined_tables:
-                assert join.filter_right_table is not None
+                assert join.filter_source_table is not None
                 conditions.append(
                     self.build_filter_query(
-                        filter_condition=join.filter_right_table,
+                        filter_condition=join.filter_source_table,
                         arguments=arguments,
                         filter_other_table=join,
                         filter_condition_table_alias=join.right_table.table_name,
@@ -214,7 +214,7 @@ class BaseMigration:
         new_values: dict[Column, sql.Composable | Any],
         filter_target_table: Filter | None = None,
         filter_migration_table: Filter | None = None,
-        filter_with_joined_tables: list[Join] | None = None,
+        filter_with_joined_tables: list[JoinedTable] | None = None,
     ) -> None:
         """
         Builds and executes mass update statement for entries that match the lookup conditions.
@@ -344,9 +344,9 @@ class BaseMigration:
         self.update_from_other_table(
             UpdateFromTables(
                 target_table=TableRef(collection, False),
-                copy_data=[
+                joined_sources=[
                     TableDataSource(
-                        source_table=Join(
+                        source_table=JoinedTable(
                             TableRef(collection, True),
                             [JoinOn("id", TableRef(collection, False), "id")],
                         ),
@@ -451,14 +451,15 @@ class BaseMigration:
             target_columns.extend(values_source.target_columns)
             select_columns.extend(values_source.select_columns)
 
+        from_source = copy_from_source_tables.from_source.source_table
         filter_condition = (
             self.build_filter_query(
-                copy_from_source_tables.root_source.filter_right_table,
+                from_source.filter_source_table,
                 arguments,
-                copy_from_source_tables.root_source_table.collection,
-                filter_condition_table_alias=copy_from_source_tables.root_source_table.table_name,
+                from_source.table_ref.collection,
+                filter_condition_table_alias=from_source.table_ref.table_name,
             )
-            if copy_from_source_tables.root_source.filter_right_table
+            if from_source.filter_source_table
             else None
         )
         is_intermediate_table = any(
@@ -542,7 +543,7 @@ class BaseMigration:
         filter_condition: Filter,
         arguments: SqlArguments,
         target_collection: Collection | None = None,
-        filter_other_table: Join | None = None,
+        filter_other_table: JoinedTable | None = None,
         filter_condition_table_alias: str | None = None,
     ) -> sql.Composable:
         """
@@ -600,26 +601,29 @@ class BaseMigration:
         result: list[JoinedTableParts] = []
         for data_source in join_tables:
             source_table = data_source.source_table
+            if not isinstance(source_table, JoinedTable):
+                raise BadCodingException("All joined sources must use 'JoinedTable'.")
+
             conditions: list[sql.Composable] = (
                 MigrationSqlHelper.get_conditions_for_join(
                     self.cursor,
-                    source_table.right_table.table_name,
+                    source_table.table_ref.table_name,
                     source_table.join_on,
                 )
             )
-            if source_table.filter_right_table is not None:
+            if source_table.filter_source_table is not None:
                 conditions.append(
                     self.build_filter_query(
-                        source_table.filter_right_table,
+                        source_table.filter_source_table,
                         arguments,
-                        source_table.right_table.collection,
-                        filter_condition_table_alias=source_table.right_table.table_name,
+                        source_table.table_ref.collection,
+                        filter_condition_table_alias=source_table.table_ref.table_name,
                     )
                 )
             result.append(
                 JoinedTableParts(
                     source_table.join_type,
-                    source_table.right_table.table_name,
+                    source_table.table_ref.table_name,
                     conditions,
                 )
             )
